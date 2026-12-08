@@ -40,6 +40,16 @@ from html import unescape
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "verify-out")
 
+# The browser clock for the checks that read the samples against it. samples/ is a
+# frozen copy of the snapshots of 26 August 2026 (manifest.json), with files from some
+# later lanes, and the pages work out ages and what is still ahead from the clock. On
+# the wall clock two such checks failed by date alone. The wind board's freshness line
+# passed its 100-day limit on 4 December 2026, and the remaining-season curve stops
+# drawing from 22 November. This moment is after the wind listing of 23 September, the
+# newest file the wind board reads, and before 30 September, the first of the season's
+# category 4 dates.
+SAMPLES_NOW = dt.datetime(2026, 9, 28, 16, 0, tzinfo=dt.timezone.utc)
+
 
 def strip_markup(doc: str) -> str:
     """Readable text out of a page as it is served, before any script runs."""
@@ -746,18 +756,19 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
                 #      ladder column that keeps its place before a strike exists.
                 # The samples carry no wind at all, so the observation and the
                 # guidance are routed rather than taken from them.
-                # The fixture's date is today's, from the wall clock
-                _now = dt.datetime.now(dt.timezone.utc)
+                # The fixture's date is SAMPLES_NOW's. The board draws the samples'
+                # own files beside the routed ones and its status line gives their
+                # age, which on a date taken from the wall clock grew by a day every day.
                 # the day is the STATION's, not UTC's. Between midnight and four in
                 # the morning Zulu the two disagree, and the plot's window runs from
                 # local midnight, so a UTC date put every routed observation before
                 # the start of the window and the panel drew nothing
                 from zoneinfo import ZoneInfo as _Z
-                DAY = _now.astimezone(_Z("America/New_York")).strftime("%Y-%m-%d")
+                DAY = SAMPLES_NOW.astimezone(_Z("America/New_York")).strftime("%Y-%m-%d")
                 # samples/ predates the third contract day, so the routed roster
                 # has to carry it or the board draws two buttons and the checks
                 # for the first unopened day pass on an absence
-                DAY2 = (_now.astimezone(_Z("America/New_York")).date()
+                DAY2 = (SAMPLES_NOW.astimezone(_Z("America/New_York")).date()
                         + dt.timedelta(days=2)).isoformat()
                 # The readings sit around 15:10 New York time on that day, and every
                 # page that draws them reads a browser clock fixed at that instant,
@@ -1132,7 +1143,8 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
                 strip = page.locator("#pageStatus").inner_text()
                 # the routed listing is aged to January, far older than samples/
                 # itself, so the test is whether THAT age reaches the line rather
-                # than whether the fixture happens to be fresh (it is not)
+                # than whether the fixture happens to be fresh (it is not). On the
+                # fixture's date the samples read 33 days old and the listing 271
                 _days = re.search(r"(\d+)\s+days ago", strip)
                 chk.add(f"{scheme} wind board: a day-old listing does not set the live freshness line",
                         not _days or int(_days.group(1)) < 100, strip[:120])
@@ -2907,7 +2919,9 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
 
                 # ---- the hourly map times a reading by the report it came from.
                 # The newest report here carries no temperature, so the newest
-                # reading is an hour older than it and the note has to say when
+                # reading is an hour older than it and the note has to say when.
+                # This page keeps the wall clock, so the report is timed from it
+                _now = dt.datetime.now(dt.timezone.utc)
                 _lt = (_now - dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:00Z")
                 _tt = (_now - dt.timedelta(minutes=70)).strftime("%Y-%m-%dT%H:%M:00Z")
 
@@ -6195,7 +6209,14 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
                 chk.add(f"{scheme} hurricane: the tornado contracts are not on the cyclone page",
                         "SWTUS" not in body, body[:70])
                 linked_href("#cat4 .lrow[role='link']", "the category 4 board")
-                # the remaining-season curve, and what it must not claim
+                # the remaining-season curve, and what it must not claim.
+                # The curve runs from the browser clock's day to 30 November and is not
+                # drawn with fewer than ten days left, so on the wall clock it is absent
+                # from 22 November until the next season. These checks read a copy of the
+                # page on SAMPLES_NOW, inside the season, the way the severe checks read
+                # theirs on SW_NOW.
+                page_wall, page = page, fixture_page(SAMPLES_NOW)
+                page.goto(f"{srv.url}/hurricane.html"); until(page, "() => !!document.querySelector('#cat4 .ladder')")
                 chk.add(f"{scheme} cat4: the remaining-season curve is drawn",
                         page.locator("#cat4 svg.cpanel").count() == 1
                         and page.locator("#cat4 svg.cpanel path").count() >= 2,
@@ -6228,6 +6249,7 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
                     t_c4 = page.locator("#tip").inner_text()
                     chk.add(f"{scheme} cat4: a contract is compared against climatology, not a fair value",
                             "Climatology, from today" in t_c4 and "Difference to climatology" in t_c4, t_c4[:80])
+                page.context.close(); page = page_wall
                 # the map: a shaded landfall region is a contract
                 shaded = page.locator("#basin path[role='link']").count()
                 chk.add(f"{scheme} hurricane link: shaded map regions are clickable", shaded >= 3, f"regions={shaded}")
