@@ -6879,7 +6879,11 @@ def run(no_build: bool, only: str = "", schemes=("light", "dark")) -> int:
                 page.locator(f"#{gdp_fig('sensitivity')} svg rect[style*='cursor']").nth(gdp_set.index(gdp_row)).click(force=True)
                 until(page, GDP_RERUN, cap_ms=20000)
                 g8 = _gdp_state()
-                gdp_want = {k_: ("1" if v_ is True else "0" if v_ is False else str(v_)) for k_, v_ in gdp_row["settings"].items()}
+                # the address carries only the settings that differ from the model's defaults, so a row's setting
+                # that is the default (today's 2027 forecast, since the model of 8 December 2026) is not in it
+                gdp_def = gdp_model.get("defaults") or {}
+                gdp_want = {k_: ("1" if v_ is True else "0" if v_ is False else str(v_)) for k_, v_ in gdp_row["settings"].items()
+                            if v_ != gdp_def.get(k_)}
                 chk.add(f"{scheme} gdp: a sensitivity row draws the whole page at its settings",
                         dict(urllib.parse.parse_qsl(g8["hash"][1:])) == gdp_want and page.locator(".gdp-figstate.mine").count() == 7,
                         f"{gdp_row['label']}: {g8['hash']} want {gdp_want}")

@@ -383,8 +383,11 @@ window.WXGdp = (() => {
     const rows = BOOK.rows.filter(r => r.numeric && isFinite(r.strike));
     return rows.length ? Object.assign({}, BOOK, { rows }) : null;
   }
-  // a range of NOAA's 2027 value as the terms state it
-  const condition = name => ((M.meta.published.bins.find(b => b.bin === name) || {}).condition || name).replace(' to ', '–').replace(/ C\b/, ' °C');
+  // the GT threshold the conditional contract counts above (since 30 Nov 2026), and a side or range of NOAA's 2027
+  // value as the terms state it
+  const gtx = () => (M.meta.temps.gtThreshold || 1.45).toFixed(2);
+  const condition = name => name === 'above' ? 'above ' + gtx() + ' °C' : name === 'at_or_below' ? gtx() + ' °C or lower'
+    : ((M.meta.published.bins.find(b => b.bin === name) || {}).condition || name).replace(' to ', '–').replace(/ C\b/, ' °C');
 
   function mainKey() {
     const k = $('#gdpMainKey');
@@ -400,7 +403,12 @@ window.WXGdp = (() => {
   // ---------------------------------------------------------------- readout and question
   function drawReadout() {
     const m = M.meta, E = S.endYear;
-    const p0 = R.pYes(0, E, S.strike), p1 = R.pYes(1, E, S.strike), y = R.youden(E);
+    const p0 = R.pYes(0, E, S.strike), p1 = R.pYes(1, E, S.strike), live = R.youden(E);
+    // at the article's settings the cutoff tile gives the run's own numbers: J is flat near its peak, and the page's
+    // search can settle a few thousandths of a point from the run's, across a rounding line
+    const pc = M.meta.published.contract;
+    const y = atArticle(S) ? { growth: pc.threshold_growth_equivalent_pp, sensitivity: pc.sensitivity,
+      falsePositive: pc.false_positive, J: pc.youden_j } : live;
     const g = v => R.growthMean(v, E), q = (v, p) => R.growthQuantile(v, E, p);
     const who = S.share === 1 ? 'If the paper is right' : 'If ' + pct(S.share) + ' of the paper’s effect is real';
     $('#gdpRead').innerHTML =
@@ -443,18 +451,16 @@ window.WXGdp = (() => {
         ['Method', t === 2026 ? m.temps.T26.method : m.temps.T27.method]], 'updated monthly until NOAA publishes the annual value'));
       svg.appendChild(dot);
     });
-    // the three ranges of NOAA's 2027 value
-    // the three ranges stay in view wherever the 2027 value is set, each at least a sliver tall
-    const cen = m.temps.bins.find(b => b.lower != null && b.upper != null) || { lower: t27 - 0.04, upper: t27 + 0.04 };
+    // the conditional contract's condition on NOAA's 2027 value: it counts above the GT threshold. Both bars stay in
+    // view wherever the 2027 value is set, and each label sits on its own side of the threshold
+    const edge = m.temps.sides.find(b => b.name === 'above').lower;
     const bx = F.x(2028.6), bw = 22;
-    const lo = Math.min(t27 - 1.645 * Math.max(s27, 0.06), cen.lower - 0.08) - 0.03, hi = Math.max(t27 + 1.645 * Math.max(s27, 0.06), cen.upper + 0.08) + 0.03;
-    const cols = { cool: 'var(--cool)', central: 'var(--muted)', warm: 'var(--warm)' };
-    m.temps.bins.forEach(b => {
-      const a = Math.max(b.lower == null ? lo : b.lower, lo), z = Math.min(b.upper == null ? hi : b.upper, hi);
-      const on = S.t27 === 'bin:' + b.name;
-      svg.appendChild(el('rect', { x: bx, y: F.y(z), width: bw, height: F.y(a) - F.y(z), fill: cols[b.name], 'fill-opacity': on ? 0.55 : 0.22, stroke: on ? INK : 'none' }));
-      const label = b.name[0].toUpperCase() + b.name.slice(1) + ': ' + condition(b.name);
-      svg.appendChild(txt(label, { x: bx + bw + 8, y: (F.y(a) + F.y(z)) / 2 + 4, class: 'ax', fill: on ? INK : null, 'font-weight': on ? 700 : 400 }));
+    const lo = Math.min(t27 - 1.645 * Math.max(s27, 0.06), edge - 0.08) - 0.03, hi = Math.max(t27 + 1.645 * Math.max(s27, 0.06), edge + 0.08) + 0.03;
+    [['at_or_below', lo, edge, 'var(--muted)', [gtx() + ' °C or lower,', 'refunded at cost'], 16],
+     ['above', edge, hi, 'var(--warm)', ['Above ' + gtx() + ' °C,', 'the condition is met'], -20]].forEach(([name, a, z, col, lines, dy]) => {
+      const on = S.t27 === 'bin:' + name;
+      svg.appendChild(el('rect', { x: bx, y: F.y(z), width: bw, height: F.y(a) - F.y(z), fill: col, 'fill-opacity': on ? 0.55 : 0.22, stroke: on ? INK : 'none' }));
+      lines.forEach((line, k) => svg.appendChild(txt(line, { x: bx + bw + 8, y: F.y(edge) + dy + 14 * k, class: 'ax', fill: on ? INK : null, 'font-weight': on ? 700 : 400 })));
     });
     svg.appendChild(txt('NOAA’s 2027 value', { x: bx, y: F.y(hi) - 8, class: 'axl', 'font-weight': 700 }));
   }
@@ -680,7 +686,7 @@ window.WXGdp = (() => {
     svg.appendChild(el('rect', { x: F.x(d(2028, 1.5)), y: rowY(1) - 11, width: F.x(d(settle, 10)) - F.x(d(2028, 1.5)), height: 22, fill: 'var(--accent)', 'fill-opacity': 0.3, rx: 3 }));
     svg.appendChild(txt('the converted contract trades until it resolves', { x: F.x(d(2028, 3)), y: rowY(1) + 4, class: 'ax', fill: INK }));
     [[d(2027, 1.5), 'Mid-January 2027: NOAA’s 2026 value; contracts list', 14],
-     [d(2028, 1.5), 'Mid-January 2028: NOAA’s 2027 value; the matching contract converts', 34],
+     [d(2028, 1.5), 'Mid-January 2028: NOAA’s 2027 value decides the conditional contract', 34],
      [d(settle, 10), 'October 1, ' + settle + ': contracts resolve', 54]].forEach(([x, s, y]) => {
       svg.appendChild(el('line', { x1: F.x(x), x2: F.x(x), y1: y + 4, y2: F.H - F.B, stroke: INK, 'stroke-dasharray': '3 2' }));
       svg.appendChild(txt(s, { x: F.x(x) + (x > d(settle - 1, 1) ? -5 : 5), y, 'text-anchor': x > d(settle - 1, 1) ? 'end' : 'start', class: 'ax', fill: INK, 'font-weight': 700 }));
@@ -720,9 +726,9 @@ window.WXGdp = (() => {
         body: [
           'NOAA’s global annual mean surface temperature (NOAAGlobalTemp, from Climate at a Glance) against its 1901–2000 average; the contract’s conditions use the same series. Orange dots mark years whose December–February Oceanic Niño Index was 1.5 °C or more, an El Niño peaking in the winter that opens the year.',
           'Until NOAA publishes a year’s annual value, the page carries an estimate with its uncertainty. 2026: ' + m.temps.T26.method + ', ' + m.temps.T26.mean.toFixed(2) + ' ± ' + m.temps.T26.sd.toFixed(2) + ' °C: the months NOAA has published, plus the rest of the year from the change between those months and the rest in past El Niño onset years. 2027: ' + m.temps.T27.method + ', ' + m.temps.T27.mean.toFixed(2) + ' ± ' + m.temps.T27.sd.toFixed(2) + ' °C: the temperature shock predicted from the winter Relative Oceanic Niño Index in 2027 and the two winters before it, added to what the paper’s filter expects for 2027. Bars are 90% ranges.',
-          'The three ranges split the 2027 forecast halfway between its 20th, 50th and 80th percentiles, so each holds about a third of it today; within a range, a path’s 2027 value is drawn from the forecast cut to that range.',
+          'The conditional contract counts only if NOAA’s 2027 value is greater than ' + gtx() + ' °C, as ForecastEx’s GT contract for 2027 at that threshold resolves. With a side of the threshold chosen on the controls, a path’s 2027 value is drawn from the forecast cut to that side.',
         ],
-        code: [['nowcast and ENSO forecast', 'bk_elnino/temperature.py'], ['the ranges', 'bk_elnino/analysis.py']],
+        code: [['nowcast and ENSO forecast', 'bk_elnino/temperature.py'], ['the condition', 'bk_elnino/analysis.py']],
         n: 'NOAA annual values through 2025; estimates as of the ' + ref + '.',
       },
       2: {
@@ -765,7 +771,6 @@ window.WXGdp = (() => {
         body: [
           'For each end year the page finds that year’s own best cutoff (as in the contract figure’s note) and plots the chance of No if the paper is right, the chance of Yes if temperature shocks have no effect, and their average. The rule picks the end year with the highest Youden’s J, to two decimals, ties to the earlier year; the end year is fixed when the contracts list.',
           'The rule uses only the paper’s published estimates, the IMF projection and its record of misses, and temperature forecasts, all known before listing. It uses no GDP data after 2025. A longer period lets more of the paper’s predicted damage accumulate, but adds a year of uncertain background growth each year, and after the early 2030s the 2023–24 shocks wear off in the paper’s estimates.',
-          'The article’s numbers for this choice were computed with 2027 drawn from today’s forecast rather than from the central range this page opens on, so they differ in the second decimal, with J of ' + scanJ(m.endYear) + ' for ' + m.endYear + ' and ' + scanJ(m.endYear - 1) + ' for ' + (m.endYear - 1) + ' there. Choose “Today’s forecast” under NOAA’s 2027 value to draw them here.',
         ],
         code: [['the scan and the rule', 'bk_elnino/analysis.py']],
         n: n + ' simulated paths per end year, 2028–2035.',
@@ -781,20 +786,20 @@ window.WXGdp = (() => {
       },
       8: {
         title: 'Dates in the terms',
-        body: ['The terms are fixed when NOAA publishes its 2026 annual value, in mid-January 2027, and the conditional contracts list right after. When NOAA publishes 2027’s value, in mid-January 2028, positions in the matching contract convert into a regular contract at the same cost and the other two are refunded. All resolve on October 1 of the year after the end year, about three months after the World Bank’s first estimate for that year, or on the first business day of a later month if that estimate is late.'],
+        body: ['The terms are fixed when NOAA publishes its 2026 annual value, in mid-January 2027, and the plain and conditional contracts list right after. When NOAA publishes 2027’s value, in mid-January 2028, conditional positions convert into the plain contract at the same cost if that value is greater than ' + gtx() + ' °C, and are refunded at cost if not. All resolve on October 1 of the year after the end year, about three months after the World Bank’s first estimate for that year, or on the first business day of a later month if that estimate is late.'],
         n: 'End year ' + E + '.',
       },
     };
     if (A.schema !== 2) return N;
-    // the Letter's figures: Fig. 1 adds its levels panel, Fig. 3 its ranges panel, and three figures are new
+    // the Letter's figures: Fig. 1 adds its levels panel, Fig. 3 its contracts panel, and three figures are new
     const P = m.published;
     N.main = Object.assign({}, N.main, { body: ['Panel a shows world GDP per person in 2021 international dollars, the World Bank’s series from 2010, with each view’s median and 80% range from the published run. NOAA’s temperature sits above it on the same years, with the record, the ' + m.base + ' estimate and the ' + (m.base + 1) + ' forecast with their 90% ranges, and the simulated years’ median and 80% range.'
       + (shockStrip() ? ' Between them is each year’s global temperature shock, NOAA’s temperature less what the paper’s filter predicts from the two and three years before, with the authors’ published shocks and the ' + m.base + ' and ' + (m.base + 1) + ' estimates’ 90% ranges.' : '')
       + ' Panel a stays at the article’s settings. Panel b and the readout follow the controls.'].concat(N.main.body) });
-    N.fig3 = Object.assign({}, N[7], { body: N[7].body.concat(['Panel b gives, for each range of NOAA’s ' + (m.base + 1) + ' value, each view’s chance of Yes at that range’s own strike, the strike’s Youden’s J and the range’s chance today, all from the published run.']) });
+    N.fig3 = Object.assign({}, N[7], { body: N[7].body.concat(['Panel b gives each view’s chance of Yes at ' + P.plain.strike.toFixed(1) + '% a year for the plain contract, for the conditional contract (NOAA’s ' + (m.base + 1) + ' value above ' + gtx() + ' °C) and for the side at or below ' + gtx() + ' °C, which does not list, with Youden’s J and each side’s chance today, all from the published run.']) });
     N.sens = {
       title: 'The sensitivity rows',
-      body: ['Each row changes one setting of the published design and gives each view’s chance of Yes at ' + P.sensitivity.strike.toFixed(1) + '% a year, the row’s own best threshold and its Youden’s J, from the published run. ' + tableLabel('sensitivity', 'Extended Data Table 2') + ' lists the same numbers. The cool and warm rows restrict NOAA’s ' + (m.base + 1) + ' value to that range, and the trend rows replace the IMF baseline with average growth from the stated year through 2019.',
+      body: ['Each row changes one setting of the published design and gives each view’s chance of Yes at ' + P.sensitivity.strike.toFixed(1) + '% a year, the row’s own best threshold and its Youden’s J, from the published run. ' + tableLabel('sensitivity', 'Extended Data Table 2') + ' lists the same numbers. The two ' + (m.base + 1) + ' rows restrict NOAA’s value to one side of ' + gtx() + ' °C, the first of them the conditional contract, and the trend rows replace the IMF baseline with average growth from the stated year through 2019.',
              'A row with a setting on the controls draws the whole page at that setting when clicked. The page’s model reproduces those rows, and the repository’s test checks each one. Measuring growth from ' + (m.base + 1) + ' is not on the controls, so that row is drawn from the run only.'],
       code: [['the rows', 'bk_elnino/analysis.py'], ['the check against the page', 'tests/test_site_model.py']],
       n: n + ' simulated paths per row, the ' + ref + '.',
@@ -808,7 +813,7 @@ window.WXGdp = (() => {
     };
     N.known27 = {
       title: 'A contract written once ' + (m.base + 1) + ' is known',
-      body: ['Each point is the best threshold and its Youden’s J for a contract written after NOAA publishes its ' + (m.base + 1) + ' value, with ' + m.base + ' at today’s estimate (' + P.t27Grid.T2026.toFixed(2) + ' °C), from the published run’s threshold grid. The shading marks the cool and warm ranges of the conditional contracts.'],
+      body: ['Each point is the best threshold and its Youden’s J for a contract written after NOAA publishes its ' + (m.base + 1) + ' value, with ' + m.base + ' at today’s estimate (' + P.t27Grid.T2026.toFixed(2) + ' °C), from the published run’s threshold grid. The shading marks ' + (m.base + 1) + ' values above ' + gtx() + ' °C, where the conditional contract counts.'],
       code: [['the grid', 'run_analysis.py']],
       n: n + ' simulated paths per point, the ' + ref + '.',
     };
@@ -816,7 +821,6 @@ window.WXGdp = (() => {
   }
 
   // the published run's Youden's J for an end year (2027 drawn from today's forecast)
-  const scanJ = E => { const r = M.meta.published.scan.find(x => x.end_year === E); return r ? r.youden_j.toFixed(3) : '—'; };
 
   function variantsTable() {
     const rows = M.meta.published.variants;
@@ -939,27 +943,32 @@ window.WXGdp = (() => {
     svg.appendChild(txt('Open circles, the authors’ published shocks', { x: F.L + 6, y: F.T + 6, class: 'ax' }));
   }
 
-  // Fig. 3b: each range of NOAA's 2027 value, each view's chance of Yes at the range's own strike
-  function drawBins(svg) {
+  // Fig. 10b: each view's chance of Yes at the listed strike for the plain contract, the conditional contract and the
+  // side of the GT threshold that does not list, from the published run (the three ranges until 30 Nov 2026)
+  function drawContracts(svg) {
     clear(svg);
-    const bins = M.meta.published.bins;
+    const P = M.meta.published, sides = {};
+    P.sides.forEach(s => { sides[s.side] = s; });
+    const bins = [['Plain contract, no condition', P.plain, null],
+                  ['Conditional contract, above ' + gtx() + ' °C', sides.above, sides.above.prob_now],
+                  [gtx() + ' °C or lower (not listed)', sides.at_or_below, sides.at_or_below.prob_now]];
     const F = frame({ W: 960, H: 250, L: 250, R: 210, T: 26, B: 40, x0: 0, x1: 100, y0: 0, y1: 1 });
-    svg.appendChild(txt('Chance of Yes at the range’s strike (%)', { x: F.L, y: 14, class: 'axl', 'font-weight': 700 }));
+    svg.appendChild(txt('Chance of Yes at ' + P.plain.strike.toFixed(1) + '% a year (%)', { x: F.L, y: 14, class: 'axl', 'font-weight': 700 }));
     [0, 20, 40, 60, 80, 100].forEach(p => {
       svg.appendChild(el('line', { x1: F.x(p), x2: F.x(p), y1: F.T, y2: F.H - F.B, class: 'grid' }));
       svg.appendChild(txt(String(p), { x: F.x(p), y: F.H - F.B + 16, 'text-anchor': 'middle', class: 'ax' }));
     });
-    bins.forEach((b, i) => {
+    bins.forEach(([label, b, chance], i) => {
       const yy = F.T + (i + 0.5) * (F.H - F.T - F.B) / bins.length;
       const p0 = 100 * b.p_yes_no_effect_at_strike, p1 = 100 * b.p_yes_paper_at_strike;
-      svg.appendChild(txt(b.bin[0].toUpperCase() + b.bin.slice(1) + ', ' + condition(b.bin), { x: F.L - 14, y: yy + 4, 'text-anchor': 'end', class: 'ax', fill: INK }));
+      svg.appendChild(txt(label, { x: F.L - 14, y: yy + 4, 'text-anchor': 'end', class: 'ax', fill: INK }));
       svg.appendChild(el('line', { x1: F.x(p1), x2: F.x(p0), y1: yy, y2: yy, stroke: 'var(--rule)', 'stroke-width': 3 }));
       [[p1, PAPER, -1], [p0, NULL, 1]].forEach(([p, c, side]) => {
         svg.appendChild(el('circle', { cx: F.x(p), cy: yy, r: 6, fill: c, stroke: 'var(--panel)', 'stroke-width': 1.4 }));
         svg.appendChild(txt(Math.round(p) + '%', { x: F.x(p) + side * 12, y: yy + 4, 'text-anchor': side < 0 ? 'end' : 'start', class: 'lbl', fill: c, 'font-weight': 700 }));
       });
-      svg.appendChild(txt('strike ' + b.strike.toFixed(1) + '%, J ' + b.youden_j.toFixed(2) + ',', { x: F.W - F.R + 14, y: yy - 3, class: 'ax' }));
-      svg.appendChild(txt(pct(b.prob_now) + ' likely today', { x: F.W - F.R + 14, y: yy + 11, class: 'ax' }));
+      svg.appendChild(txt('J ' + b.j_at_strike.toFixed(2) + (chance == null ? '' : ','), { x: F.W - F.R + 14, y: chance == null ? yy + 4 : yy - 3, class: 'ax' }));
+      if (chance != null) svg.appendChild(txt(pct(chance) + ' likely today', { x: F.W - F.R + 14, y: yy + 11, class: 'ax' }));
     });
   }
 
@@ -1069,12 +1078,9 @@ window.WXGdp = (() => {
     const opt = { W: 960, L: 70, R: 60, x0: xs[0] - 0.02, x1: xs[xs.length - 1] + 0.02 };
     const A1 = frame(Object.assign({ H: 250, T: 30, B: 8, y0: Math.floor(Math.min(...thr) * 20) / 20, y1: Math.ceil(Math.max(...thr) * 20) / 20 }, opt));
     const B1 = frame(Object.assign({ H: 500, T: 290, B: 40, y0: Math.floor(Math.min(...J) * 20) / 20, y1: Math.ceil(Math.max(...J) * 20) / 20 }, opt));
-    const cen = m.temps.bins.find(b => b.lower != null && b.upper != null);
+    const up = m.temps.sides.find(b => b.name === 'above');       // the conditional contract counts above the threshold
     [A1, B1].forEach(F => {
-      if (cen) {
-        svg.appendChild(el('rect', { x: F.L, y: F.T, width: F.x(cen.lower) - F.L, height: F.H - F.T - F.B, fill: 'var(--cool)', 'fill-opacity': 0.12 }));
-        svg.appendChild(el('rect', { x: F.x(cen.upper), y: F.T, width: F.W - F.R - F.x(cen.upper), height: F.H - F.T - F.B, fill: 'var(--warm)', 'fill-opacity': 0.12 }));
-      }
+      svg.appendChild(el('rect', { x: F.x(up.lower), y: F.T, width: F.W - F.R - F.x(up.lower), height: F.H - F.T - F.B, fill: 'var(--warm)', 'fill-opacity': 0.12 }));
     });
     letterIn(svg, 'a', 16); letterIn(svg, 'b', 276);
     svg.appendChild(txt('Best threshold (% a year)', { x: opt.L, y: 16, class: 'axl', 'font-weight': 700 }));
@@ -1083,10 +1089,7 @@ window.WXGdp = (() => {
     yGrid(svg, B1, ticksFor(B1.y0, B1.y1, 4), v => v.toFixed(1));
     xTicks(svg, B1, ticksFor(xs[0], xs[xs.length - 1], 6), v => v.toFixed(1));
     svg.appendChild(txt('NOAA’s ' + (m.base + 1) + ' value (°C above 1901–2000), with ' + m.base + ' at ' + G.T2026.toFixed(2) + ' °C', { x: (opt.L + 960 - opt.R) / 2, y: 494, 'text-anchor': 'middle', class: 'axl' }));
-    if (cen) {
-      svg.appendChild(txt('Cool range', { x: A1.L + 8, y: A1.H - A1.B - 10, class: 'ax' }));
-      svg.appendChild(txt('Warm range', { x: A1.W - A1.R - 8, y: A1.T + 14, 'text-anchor': 'end', class: 'ax' }));
-    }
+    svg.appendChild(txt('Above ' + gtx() + ' °C, the conditional contract counts', { x: A1.W - A1.R - 8, y: A1.T + 14, 'text-anchor': 'end', class: 'ax' }));
     [[A1, thr], [B1, J]].forEach(([F, v]) => {
       svg.appendChild(el('path', { d: path(xs.map((x, i) => [F.x(x), F.y(v[i])])), fill: 'none', stroke: INK, 'stroke-width': 2.2 }));
       xs.forEach((x, i) => svg.appendChild(el('circle', { cx: F.x(x), cy: F.y(v[i]), r: 3.4, fill: INK })));
@@ -1104,7 +1107,7 @@ window.WXGdp = (() => {
   const LDRAW = {
     response: [[drawIrf, 400, true]],
     shocksResponse: [[drawShocks, 330, false], [drawIrf, 400, true]],
-    distributions: [[drawDist, 400, true], [drawBins, 250, false]],
+    distributions: [[drawDist, 400, true], [drawContracts, 250, false]],
     sensitivity: [[drawSens, 0, false]],
     timeline: [[drawTimeline, 300, true]],
     temperature: [[drawTemp, 420, true]],
@@ -1163,7 +1166,6 @@ window.WXGdp = (() => {
   function control(group, spec) { CTL.push(Object.assign({ group }, spec)); }
   function buildControls() {
     const m = M.meta;
-    const strikeOf = name => (M.meta.published.bins.find(b => b.bin === name) || {}).strike;
     control('The paper’s estimate', { key: 'irf', type: 'select', label: 'Which estimate', options: m.irfs.map(e => [e.key, e.label]) });
     control('The paper’s estimate', { key: 'share', type: 'range', label: 'Share of the paper’s effect that is real', min: 0, max: 1.5, step: 0.05, fmt: pct });
     control('The paper’s estimate', { key: 'uncertainty', type: 'select', label: 'The paper’s statistical uncertainty',
@@ -1178,9 +1180,9 @@ window.WXGdp = (() => {
     control('Background growth', { key: 'spread', type: 'range', label: 'Spread of background growth', min: 0.5, max: 1.5, step: 0.05, fmt: pct });
     control('Background growth', { key: 'netting', type: 'check', label: 'Net the paper’s part out of the IMF’s past misses', off: s => s.baseline === 'frozen' });
     control('Temperatures', { key: 't27', type: 'select', label: 'NOAA’s 2027 value', options: [
-      ['bin:central', 'Central range, ' + condition('central') + ' (the ' + (strikeOf('central') || 1.1).toFixed(1) + '% contract)'],
-      ['bin:cool', 'Cool range, ' + condition('cool')], ['bin:warm', 'Warm range, ' + condition('warm')],
-      ['forecast', 'Today’s forecast, ' + m.temps.T27.mean.toFixed(2) + ' ± ' + m.temps.T27.sd.toFixed(2) + ' °C'], ['value', 'A value I set']] });
+      ['forecast', 'Today’s forecast, ' + m.temps.T27.mean.toFixed(2) + ' ± ' + m.temps.T27.sd.toFixed(2) + ' °C (the plain contract)'],
+      ['bin:above', 'Above ' + gtx() + ' °C (the conditional contract)'],
+      ['bin:at_or_below', gtx() + ' °C or lower (not listed)'], ['value', 'A value I set']] });
     control('Temperatures', { key: 't27Value', type: 'range', label: 'NOAA’s 2027 value', min: 1.3, max: 1.75, step: 0.01, fmt: v => v.toFixed(2) + ' °C', show: s => s.t27 === 'value', mark: m.temps.T27.mean });
     control('Temperatures', { key: 't26', type: 'select', label: 'NOAA’s 2026 value', options: [['forecast', 'Today’s estimate, ' + m.temps.T26.mean.toFixed(2) + ' ± ' + m.temps.T26.sd.toFixed(2) + ' °C'], ['value', 'A value I set']] });
     control('Temperatures', { key: 't26Value', type: 'range', label: 'NOAA’s 2026 value', min: 1.1, max: 1.35, step: 0.01, fmt: v => v.toFixed(2) + ' °C', show: s => s.t26 === 'value', mark: m.temps.T26.mean });
